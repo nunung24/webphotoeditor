@@ -105,21 +105,16 @@
     let fftLoaded = false;
     
     setTimeout(function(){
-      console.log('Checking for FFT library...');
-      
       if(window.FFT){
         FFTClass = window.FFT;
         fftLoaded = true;
-        console.log('✓ FFT found in window.FFT (CDN)');
       } else if(window.fft && window.fft.FFT){
         FFTClass = window.fft.FFT;
         fftLoaded = true;
-        console.log('✓ FFT found in window.fft.FFT (CDN)');
       } else {
         // Use fallback
         FFTClass = SimpleFFT;
         fftLoaded = true;
-        console.log('✓ Using built-in SimpleFFT implementation');
       }
     }, 200);
   </script>
