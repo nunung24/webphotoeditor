@@ -1,0 +1,1310 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Web Photo Editor SMWGW — Final (Clean)</title>
+
+  <link rel="stylesheet" href="style.css">
+
+  <!-- Try CDN sources for FFT -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/fft.js/1.0.8/fft.min.js"></script>
+
+  <script>
+    // Simple FFT implementation as fallback
+    class SimpleFFT {
+      constructor(size) {
+        this.size = size;
+        this.reversed = new Uint32Array(size);
+        this.createBitReversalTable();
+      }
+
+      createBitReversalTable() {
+        const size = this.size;
+        for (let i = 0; i < size; i++) {
+          let rev = 0;
+          let num = i;
+          for (let j = 0; j < Math.log2(size); j++) {
+            rev = (rev << 1) | (num & 1);
+            num >>= 1;
+          }
+          this.reversed[i] = rev;
+        }
+      }
+
+      transform(real, imag) {
+        const N = this.size;
+        const size = real.length;
+        
+        if (size === 0) return;
+
+        // Bit reversal
+        for (let i = 0; i < N; i++) {
+          const j = this.reversed[i];
+          if (i < j) {
+            let temp = real[i];
+            real[i] = real[j];
+            real[j] = temp;
+            
+            temp = imag[i];
+            imag[i] = imag[j];
+            imag[j] = temp;
+          }
+        }
+
+        // Cooley-Tukey FFT
+        for (let len = 2; len <= N; len *= 2) {
+          const angle = 2 * Math.PI / len;
+          for (let i = 0; i < len / 2; i++) {
+            const w_real = Math.cos(-i * angle);
+            const w_imag = Math.sin(-i * angle);
+
+            for (let j = i; j < N; j += len) {
+              const u_real = real[j];
+              const u_imag = imag[j];
+              
+              const v_idx = j + len / 2;
+              const v_real = real[v_idx];
+              const v_imag = imag[v_idx];
+
+              const t_real = w_real * v_real - w_imag * v_imag;
+              const t_imag = w_real * v_imag + w_imag * v_real;
+
+              real[j] = u_real + t_real;
+              imag[j] = u_imag + t_imag;
+              
+              real[v_idx] = u_real - t_real;
+              imag[v_idx] = u_imag - t_imag;
+            }
+          }
+        }
+      }
+
+      inverse(real, imag) {
+        const N = this.size;
+        
+        // Conjugate input
+        for (let i = 0; i < N; i++) {
+          imag[i] = -imag[i];
+        }
+
+        // Forward FFT
+        this.transform(real, imag);
+
+        // Conjugate output and scale
+        const scale = 1 / N;
+        for (let i = 0; i < N; i++) {
+          real[i] *= scale;
+          imag[i] *= -scale;
+        }
+      }
+    }
+
+    // FFT loading
+    let FFTClass = null;
+    let fftLoaded = false;
+    
+    setTimeout(function(){
+      console.log('Checking for FFT library...');
+      
+      if(window.FFT){
+        FFTClass = window.FFT;
+        fftLoaded = true;
+        console.log('✓ FFT found in window.FFT (CDN)');
+      } else if(window.fft && window.fft.FFT){
+        FFTClass = window.fft.FFT;
+        fftLoaded = true;
+        console.log('✓ FFT found in window.fft.FFT (CDN)');
+      } else {
+        // Use fallback
+        FFTClass = SimpleFFT;
+        fftLoaded = true;
+        console.log('✓ Using built-in SimpleFFT implementation');
+      }
+    }, 200);
+  </script>
+</head>
+
+<body>
+  <div class="app">
+    <!-- Mobile Toggle Button -->
+    <button class="sidebar-toggle" id="sidebarToggle" aria-label="Toggle controls">
+      <span></span>
+      <span></span>
+      <span></span>
+    </button>
+
+    <!-- LEFT: Controls (Sidebar on Mobile) -->
+    <aside class="panel left" id="sidebar">
+      <button class="sidebar-close" id="sidebarClose" aria-label="Close controls">&times;</button>
+      <h1>Controls</h1>
+      <div class="controls">
+
+        <div class="group">
+          <label>Load image</label>
+          <input id="file" type="file" accept="image/*" />
+        </div>
+
+        <div class="group">
+          <label>Brightness <span id="brightVal">100</span></label>
+          <input id="brightness" class="slider" type="range" min="0" max="200" value="100" />
+        </div>
+
+        <div class="group">
+          <label>Contrast <span id="contrastVal">100</span></label>
+          <input id="contrast" class="slider" type="range" min="0" max="200" value="100" />
+        </div>
+
+        <div class="group">
+          <label>Saturation <span id="saturationVal">100</span></label>
+          <input id="saturation" class="slider" type="range" min="0" max="200" value="100" />
+        </div>
+
+        <div class="group">
+          <label>Hue <span id="hueVal">0</span></label>
+          <input id="hue" class="slider" type="range" min="0" max="360" value="0" />
+        </div>
+
+        <div class="group">
+          <label>Filters & Presets</label>
+          <div class="row" id="filterButtons">
+            <button class="chip" data-preset="grayscale">Grayscale</button>
+            <button class="chip" data-preset="negative">Negative</button>
+            <button class="chip" data-preset="sepia">Sepia</button>
+            <button class="chip" data-preset="blur">Blur</button>
+            <button class="chip" data-preset="sharpen">Sharpen</button>
+            <button class="chip ghost" id="clearFilter">Clear</button>
+            <button class="chip" data-preset="vintage">Vintage</button>
+            <button class="chip" data-preset="cool">Cool</button>
+            <button class="chip" data-preset="warm">Warm</button>
+            <button class="chip" data-preset="mono">Mono</button>
+            <button class="chip" data-preset="pop">Pop</button>
+          </div>
+        </div>
+
+        <div class="group">
+          <label>Advanced Filters (pixel ops)</label>
+          <div class="row">
+            <button class="chip" id="vintageBtn">Vintage (pixel)</button>
+            <button class="chip" id="emboss">Emboss</button>
+            <button class="chip" id="edge">Edge Detect</button>
+            <button class="chip" id="denoise">Denoise</button>
+            <button class="chip" id="vignette">Vignette</button>
+            <button class="chip" id="posterize">Posterize</button>
+            <button class="chip" id="pixel">Pixelate</button>
+            <button class="chip" id="fftBtn">Fourier Transform</button>
+            <button class="chip" id="ifftBtn">Inverse Fourier</button>
+          </div>
+        </div>
+
+        <div class="group">
+          <label>Binary Threshold <span id="thVal">128</span></label>
+          <input id="threshold" class="slider" type="range" min="0" max="255" value="128" />
+          <div style="margin-top:8px">
+            <button class="btn" id="binary">Apply Binary</button>
+          </div>
+        </div>
+
+        <div class="group">
+          <label>Rotate / Flip</label>
+          <div class="row">
+            <button class="btn" id="rot90">Rotate 90°</button>
+            <button class="btn" id="rot180">Rotate 180°</button>
+            <button class="btn" id="rot270">Rotate 270°</button>
+            <button class="btn" id="flipH">Flip H</button>
+            <button class="btn" id="flipV">Flip V</button>
+          </div>
+        </div>
+
+        <div class="group">
+          <label>Crop (Manual)</label>
+          <div class="row">
+            <button class="btn" id="cropMode">Enter Crop Mode</button>
+            <button class="btn" id="applyCrop">Apply Crop</button>
+            <button class="btn ghost" id="cancelCrop">Cancel</button>
+          </div>
+          <div class="crop-controls" style="margin-top:8px">
+            <div><label>X (px)</label><input id="cropX" class="num" type="number" min="0" value="0"></div>
+            <div><label>Y (px)</label><input id="cropY" class="num" type="number" min="0" value="0"></div>
+            <div><label>W (px)</label><input id="cropW" class="num" type="number" min="1" value="100"></div>
+            <div><label>H (px)</label><input id="cropH" class="num" type="number" min="1" value="100"></div>
+          </div>
+        </div>
+
+        <div class="group">
+  <label>Text Overlay</label>
+  <div>
+    <input id="textInput" class="input" type="text" placeholder="Enter text" />
+    <div style="display:flex;gap:8px;margin-top:8px">
+      <input id="textSize" type="number" min="8" max="200" value="30" class="num" style="width:110px">
+      <input id="textColor" type="color" value="#000000" style="width:48px;border-radius:6px">
+      <button class="btn" id="addText">Add Text</button>
+      <button class="btn ghost" id="clearText">Clear All</button>
+    </div>
+    <div style="display:flex;gap:8px;margin-top:8px">
+      <button class="btn ghost" id="bakeText">Apply Text (Permanent)</button>
+      <button class="btn ghost" id="deleteText">Delete Selected</button>
+    </div>
+    <div class="small">Klik text untuk select • Drag untuk pindah • Apply untuk permanenkan</div>
+  </div>
+</div>
+
+        <div class="group">
+          <label>Drawing Tools</label>
+          <div style="display:flex;gap:8px;align-items:center">
+            <input id="colorPicker" type="color" value="#000000">
+            <input id="brushSize" type="range" min="1" max="40" value="4">
+            <button class="btn" id="drawMode">Draw</button>
+            <button class="btn ghost" id="clearDrawing">Clear Drawing</button>
+          </div>
+        </div>
+
+        <div class="group">
+          <label>Zoom</label>
+          <div class="row">
+            <button class="btn" id="zoomIn">Zoom +</button>
+            <button class="btn" id="zoomOut">Zoom -</button>
+            <button class="btn ghost" id="zoomReset">Reset Zoom</button>
+          </div>
+        </div>
+
+        <div class="group">
+          <label>Export / Resize</label>
+          <div class="row">
+            <button class="btn" id="save">Save PNG</button>
+            <button class="btn ghost" id="resize">Resize</button>
+            <button class="btn ghost" id="reset">Reset</button>
+          </div>
+        </div>
+
+      </div>
+    </aside>
+
+    <!-- RIGHT: Preview -->
+    <main class="panel preview">
+      <h1>Preview</h1>
+      <div class="canvas-wrap" id="canvasWrap">
+        <canvas id="canvas"></canvas>
+        <div id="overlay" class="overlay"></div>
+        <div id="textOverlay" class="text-helper"></div>
+      </div>
+
+      <div class="info-row">
+        <div id="info" class="muted">No image loaded</div>
+      </div>
+
+      <div class="lower-panel">
+        <div class="card hist">
+          <div class="card-title">Histogram</div>
+          <canvas id="histogram"></canvas>
+          <div class="hist-controls">
+            <button id="refreshHist" class="btn ghost small">Refresh</button>
+            <div class="muted">Mode: <span id="histMode">RGB</span></div>
+            <select id="histSelect" class="input">
+              <option value="rgb">RGB</option>
+              <option value="r">R</option>
+              <option value="g">G</option>
+              <option value="b">B</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="card history">
+          <div class="card-title">History (visual)</div>
+          <div id="historyThumbs" class="history-list" aria-live="polite"></div>
+          <div class="row" style="margin-top:8px">
+            <button id="undoBtn" class="btn ghost small">Undo</button>
+            <button id="clearHistory" class="btn ghost small">Clear</button>
+            <div class="muted" style="margin-left:auto">Klik thumbnail untuk kembali ke snapshot tersebut</div>
+          </div>
+        </div>
+
+        <div class="card camera">
+          <div class="card-title">Camera & Mode</div>
+          <div class="cam-row">
+            <video id="camVideo" autoplay muted playsinline style="width:160px;height:120px;background:#000;display:none"></video>
+            <img id="camPreview" alt="preview" style="width:160px;height:120px;border-radius:6px;display:none;object-fit:cover">
+            <div style="display:flex;flex-direction:column;gap:6px">
+              <div class="row">
+                <button id="openCam" class="btn ghost">Open Camera</button>
+                <button id="snapCam" class="btn ghost" style="display:none">Capture</button>
+                <button id="closeCam" class="btn ghost" style="display:none">Close</button>
+              </div>
+              <div class="row">
+                <button id="applyCam" class="btn" style="display:none">Apply to Canvas</button>
+                <button id="modeToggle" class="btn ghost">Toggle Mode</button>
+              </div>
+            </div>
+          </div>
+          <div class="small muted">Camera akan menampilkan preview terlebih dahulu — klik Apply to Canvas untuk memasukkan ke canvas.</div>
+        </div>
+      </div>
+    </main>
+
+  </div>
+
+  <!-- ===========================
+       Javascript (all features)
+       =========================== -->
+  <script>
+
+  /* -------------
+     Elements & state
+     ------------- */
+  const fileEl = document.getElementById('file');
+  const canvas = document.getElementById('canvas');
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const canvasWrap = document.getElementById('canvasWrap');
+  const overlay = document.getElementById('overlay');
+  const textOverlay = document.getElementById('textOverlay');
+
+  const brightness = document.getElementById('brightness');
+  const brightVal = document.getElementById('brightVal');
+  const contrast = document.getElementById('contrast');
+  const contrastVal = document.getElementById('contrastVal');
+  const saturation = document.getElementById('saturation');
+  const saturationVal = document.getElementById('saturationVal');
+  const hue = document.getElementById('hue');
+  const hueVal = document.getElementById('hueVal');
+
+  const filterButtons = document.querySelectorAll('[data-preset]');
+  const clearFilterBtn = document.getElementById('clearFilter');
+  const vintageBtnPixel = document.getElementById('vintageBtn');
+  const embossBtn = document.getElementById('emboss');
+  const edgeBtn = document.getElementById('edge');
+  const denoiseBtn = document.getElementById('denoise');
+  const vignetteBtn = document.getElementById('vignette');
+  const posterizeBtn = document.getElementById('posterize');
+  const pixelBtn = document.getElementById('pixel');
+
+
+  const threshold = document.getElementById('threshold');
+  const thVal = document.getElementById('thVal');
+  const binaryBtn = document.getElementById('binary');
+
+  const rot90 = document.getElementById('rot90');
+  const rot180 = document.getElementById('rot180');
+  const rot270 = document.getElementById('rot270');
+  const flipH = document.getElementById('flipH');
+  const flipV = document.getElementById('flipV');
+
+  const cropModeBtn = document.getElementById('cropMode');
+  const applyCropBtn = document.getElementById('applyCrop');
+  const cancelCropBtn = document.getElementById('cancelCrop');
+  const cropX = document.getElementById('cropX');
+  const cropY = document.getElementById('cropY');
+  const cropW = document.getElementById('cropW');
+  const cropH = document.getElementById('cropH');
+
+  const textInput = document.getElementById('textInput');
+const addTextBtn = document.getElementById('addText');
+const clearTextBtn = document.getElementById('clearText');
+const bakeTextBtn = document.getElementById('bakeText');
+const deleteTextBtn = document.getElementById('deleteText');
+const textSize = document.getElementById('textSize');
+const textColor = document.getElementById('textColor');
+
+  const colorPicker = document.getElementById('colorPicker');
+  const brushSize = document.getElementById('brushSize');
+  const drawModeBtn = document.getElementById('drawMode');
+  const clearDrawingBtn = document.getElementById('clearDrawing');
+
+  const zoomIn = document.getElementById('zoomIn');
+  const zoomOut = document.getElementById('zoomOut');
+  const zoomReset = document.getElementById('zoomReset');
+
+  const saveBtn = document.getElementById('save');
+  const resizeBtn = document.getElementById('resize');
+  const resetBtn = document.getElementById('reset');
+  const info = document.getElementById('info');
+
+  const histCanvas = document.getElementById('histogram');
+  const histCtx = histCanvas.getContext('2d');
+  const histSelect = document.getElementById('histSelect');
+  const histModeLabel = document.getElementById('histMode');
+  const refreshHistBtn = document.getElementById('refreshHist');
+
+  const historyThumbs = document.getElementById('historyThumbs');
+  const undoBtn = document.getElementById('undoBtn');
+  const clearHistoryBtn = document.getElementById('clearHistory');
+
+  const openCamBtn = document.getElementById('openCam');
+  const snapCamBtn = document.getElementById('snapCam');
+  const closeCamBtn = document.getElementById('closeCam');
+  const camVideo = document.getElementById('camVideo');
+  const camPreview = document.getElementById('camPreview');
+  const applyCamBtn = document.getElementById('applyCam');
+
+  const fftBtn = document.getElementById('fftBtn');
+  const ifftBtn = document.getElementById('ifftBtn');
+
+  // state
+  let img = new Image();
+  let original = null;
+  let history = [];
+  let zoom = 1;
+  let currentFilter = 'none';
+  let isCropMode = false;
+  let dragging = false;
+  let startImg = {x:0,y:0}, sel = {x:0,y:0,w:0,h:0};
+
+  let textOverlays = [];
+let activeTextIndex = -1;
+let isDraggingText = false;
+let textDragOffset = {x:0,y:0};
+let baseImageData = null;
+
+  let isDrawMode = false;
+  let isDrawing = false;
+  let drawingData = [];
+  let camStream = null;
+  let fourierData = null;
+
+  /* ---------- utilities ---------- */
+  function updateInfo(){ info.textContent = canvas.width ? `Size: ${canvas.width}×${canvas.height} px | Zoom: ${(zoom*100).toFixed(0)}%` : 'No image loaded'; }
+  function pushHistory(){
+    try{ history.push(canvas.toDataURL()); if(history.length>40) history.shift(); }catch(e){ console.warn('pushHistory failed', e); }
+    rebuildHistoryThumbs(); computeAndDrawHistogram(histSelect.value);
+  }
+  function bakeCurrentToTemp(){
+    const tmp = document.createElement('canvas'); tmp.width = canvas.width || 1; tmp.height = canvas.height || 1;
+    const tctx = tmp.getContext('2d'); tctx.filter = canvas.style.filter || 'none'; tctx.drawImage(canvas, 0, 0); return tmp;
+  }
+  function redrawFromImageData(imageData){
+    if(!imageData) return; canvas.width = imageData.width; canvas.height = imageData.height; ctx.putImageData(imageData, 0, 0); updateInfo();
+  }
+
+  /* ---------- load image ---------- */
+  fileEl.addEventListener('change', e=>{
+    const f = e.target.files[0]; if(!f) return;
+    const url = URL.createObjectURL(f); img = new Image();
+    img.onload = ()=>{
+      canvas.width = img.width; canvas.height = img.height; currentFilter='none'; canvas.style.filter='none'; canvas.style.transform='none'; zoom=1;
+      ctx.clearRect(0,0,canvas.width,canvas.height); ctx.drawImage(img,0,0); original = ctx.getImageData(0,0,canvas.width,canvas.height);
+      history = []; textOverlays = []; drawingData = []; updateInfo();
+    };
+    img.src = url;
+  });
+
+  /* ---------- filters & sliders ---------- */
+  function buildFilterString(){
+    const b = parseInt(brightness.value,10);
+    const c = parseInt(contrast.value,10);
+    const s = parseInt(saturation.value,10);
+    const h = parseInt(hue.value,10);
+    let str = '';
+    if(c !== 100) str += `contrast(${c}%) `;
+    if(s !== 100) str += `saturate(${s}%) `;
+    if(h !== 0) str += `hue-rotate(${h}deg) `;
+    if(currentFilter && currentFilter !== 'none') str += currentFilter + ' ';
+    if(b !== 100) str += `brightness(${b}%)`;
+    return str.trim();
+  }
+  function updateFilters(){
+    brightVal.textContent = brightness.value;
+    contrastVal.textContent = contrast.value;
+    saturationVal.textContent = saturation.value;
+    hueVal.textContent = hue.value;
+    const filterStr = buildFilterString();
+    canvas.style.filter = filterStr || 'none';
+    computeAndDrawHistogram(histSelect.value);
+  }
+  brightness.addEventListener('input', updateFilters);
+  contrast.addEventListener('input', updateFilters);
+  saturation.addEventListener('input', updateFilters);
+  hue.addEventListener('input', updateFilters);
+
+  function setFilter(filterStr){
+    currentFilter = filterStr || 'none';
+    updateFilters();
+  }
+
+  document.querySelectorAll('[data-preset]').forEach(btn=>{
+    btn.addEventListener('click', ()=>{
+      const key = btn.dataset.preset;
+      if(key==='grayscale'){ setFilter('grayscale(100%)'); }
+      else if(key==='negative'){ setFilter('invert(100%)'); }
+      else if(key==='sepia'){ setFilter('sepia(100%)'); }
+      else if(key==='blur'){ setFilter('blur(3px)'); }
+      else if(key==='sharpen'){ setFilter('contrast(140%) saturate(120%)'); }
+      else if(key==='vintage'){ setFilter('sepia(60%) brightness(105%) contrast(95%)'); }
+      else if(key==='cool'){ setFilter('saturate(130%) hue-rotate(10deg) brightness(95%)'); }
+      else if(key==='warm'){ setFilter('saturate(120%) hue-rotate(-15deg) brightness(110%)'); }
+      else if(key==='mono'){ setFilter('grayscale(100%) contrast(125%)'); }
+      else if(key==='pop'){ setFilter('saturate(140%) contrast(120%)'); }
+      else setFilter('none');
+    });
+  });
+
+  clearFilterBtn.addEventListener('click', ()=> {
+    currentFilter = 'none';
+    brightness.value = 100; contrast.value = 100; saturation.value = 100; hue.value = 0; updateFilters();
+  });
+
+  /* ---------- binary ---------- */
+  threshold.addEventListener('input', ()=> thVal.textContent = threshold.value);
+  binaryBtn.addEventListener('click', ()=>{
+    if(!canvas.width) return alert('Belum ada gambar.');
+    if(!original) return alert('Gambar original tidak tersedia.');
+    pushHistory();
+    
+    // Gunakan gambar original, bukan hasil filter
+    const tmp = document.createElement('canvas');
+    tmp.width = original.width;
+    tmp.height = original.height;
+    const tctx = tmp.getContext('2d');
+    tctx.putImageData(original, 0, 0);
+    
+    const id = tctx.getImageData(0,0,tmp.width,tmp.height);
+    const d = id.data; 
+    const t = +threshold.value;
+    
+    for(let i=0; i<d.length; i+=4){ 
+      const y = Math.round(0.299*d[i] + 0.587*d[i+1] + 0.114*d[i+2]); 
+      const v = y>=t ? 255 : 0; 
+      d[i] = d[i+1] = d[i+2] = v; 
+    }
+    
+    canvas.width = tmp.width; 
+    canvas.height = tmp.height; 
+    ctx.putImageData(id, 0, 0);
+    
+    currentFilter='none'; 
+    brightness.value=100; 
+    contrast.value=100; 
+    saturation.value=100; 
+    hue.value=0; 
+    canvas.style.filter = 'none';
+    updateInfo();
+    computeAndDrawHistogram(histSelect.value);
+  });
+
+  /* ---------- rotate & flip ---------- */
+  function rotate(deg){
+    if(!canvas.width) return;
+    pushHistory();
+    const baked = bakeCurrentToTemp();
+    const tmp = document.createElement('canvas'); const tctx = tmp.getContext('2d');
+    if(deg===90 || deg===270){ tmp.width = baked.height; tmp.height = baked.width; } else { tmp.width = baked.width; tmp.height = baked.height; }
+    tctx.translate(tmp.width/2, tmp.height/2); tctx.rotate(deg*Math.PI/180); tctx.drawImage(baked, -baked.width/2, -baked.height/2);
+    canvas.width = tmp.width; canvas.height = tmp.height; ctx.drawImage(tmp,0,0);
+    currentFilter='none'; brightness.value=100; contrast.value=100; saturation.value=100; hue.value=0; updateFilters(); updateInfo();
+  }
+  document.getElementById('rot90').addEventListener('click', ()=> rotate(90));
+  document.getElementById('rot180').addEventListener('click', ()=> rotate(180));
+  document.getElementById('rot270').addEventListener('click', ()=> rotate(270));
+  document.getElementById('flipH').addEventListener('click', ()=> {
+    if(!canvas.width) return; pushHistory();
+    const baked = bakeCurrentToTemp(); const tmp = document.createElement('canvas'); tmp.width=baked.width; tmp.height=baked.height;
+    const tctx = tmp.getContext('2d'); tctx.translate(tmp.width,0); tctx.scale(-1,1); tctx.drawImage(baked,0,0); canvas.width=tmp.width; canvas.height=tmp.height; ctx.drawImage(tmp,0,0); updateInfo();
+  });
+  document.getElementById('flipV').addEventListener('click', ()=> {
+    if(!canvas.width) return; pushHistory();
+    const baked = bakeCurrentToTemp(); const tmp = document.createElement('canvas'); tmp.width=baked.width; tmp.height=baked.height;
+    const tctx = tmp.getContext('2d'); tctx.translate(0,tmp.height); tctx.scale(1,-1); tctx.drawImage(baked,0,0); canvas.width=tmp.width; canvas.height=tmp.height; ctx.drawImage(tmp,0,0); updateInfo();
+  });
+
+  /* ---------- crop ---------- */
+  cropModeBtn.addEventListener('click', ()=>{
+    if(!canvas.width) return alert('Belum ada gambar.');
+    isCropMode = !isCropMode; cropModeBtn.textContent = isCropMode ? 'Crop: Active' : 'Enter Crop Mode';
+    overlay.style.display = isCropMode ? 'block' : 'none';
+    if(isCropMode){
+      sel.w = Math.floor(canvas.width * 0.6); sel.h = Math.floor(canvas.height * 0.6);
+      sel.x = Math.floor((canvas.width - sel.w)/2); sel.y = Math.floor((canvas.height - sel.h)/2);
+      updateOverlayFromSel(); updateInputFieldsFromSel();
+    }
+  });
+
+
+
+  function updateOverlayFromSel(){
+    if(!sel) return;
+    const canvasRect = canvas.getBoundingClientRect(); const wrapRect = canvasWrap.getBoundingClientRect();
+    const displayScaleX = canvasRect.width / (canvas.width || 1); const displayScaleY = canvasRect.height / (canvas.height || 1);
+    const left = (canvasRect.left - wrapRect.left) + sel.x * displayScaleX; const top  = (canvasRect.top  - wrapRect.top)  + sel.y * displayScaleY;
+    const width = Math.max(1, Math.round(sel.w * displayScaleX)); const height = Math.max(1, Math.round(sel.h * displayScaleY));
+    overlay.style.left = left + 'px'; overlay.style.top  = top + 'px'; overlay.style.width = width + 'px'; overlay.style.height = height + 'px'; overlay.style.display = isCropMode ? 'block' : 'none';
+  }
+  function updateInputFieldsFromSel(){ cropX.value = Math.round(sel.x); cropY.value = Math.round(sel.y); cropW.value = Math.round(sel.w); cropH.value = Math.round(sel.h); }
+  function updateSelFromInputs(){ const x = Math.max(0, Math.min(canvas.width-1, parseInt(cropX.value) || 0)); const y = Math.max(0, Math.min(canvas.height-1, parseInt(cropY.value) || 0)); const w = Math.max(1, Math.min(canvas.width - x, parseInt(cropW.value) || 1)); const h = Math.max(1, Math.min(canvas.height - y, parseInt(cropH.value) || 1)); sel.x = x; sel.y = y; sel.w = w; sel.h = h; updateOverlayFromSel(); }
+  [cropX,cropY,cropW,cropH].forEach(inp=> inp.addEventListener('input', ()=> { if(!isCropMode) return; updateSelFromInputs(); }));
+
+  applyCropBtn.addEventListener('click', ()=>{
+    if(!isCropMode) return;
+    if(sel.w <= 0 || sel.h <= 0) return alert('Area crop tidak valid.');
+    pushHistory();
+    const temp = bakeCurrentToTemp(); const tctx = temp.getContext('2d');
+    const sx = Math.max(0, Math.min(temp.width-1, Math.round(sel.x))); const sy = Math.max(0, Math.min(temp.height-1, Math.round(sel.y)));
+    const sw = Math.max(1, Math.min(temp.width - sx, Math.round(sel.w))); const sh = Math.max(1, Math.min(temp.height - sy, Math.round(sel.h)));
+    const id = tctx.getImageData(sx, sy, sw, sh); canvas.width = sw; canvas.height = sh; ctx.putImageData(id, 0, 0);
+    isCropMode = false; overlay.style.display = 'none'; cropModeBtn.textContent = 'Enter Crop Mode'; updateInfo();
+  });
+
+  cancelCropBtn.addEventListener('click', ()=>{ isCropMode = false; overlay.style.display = 'none'; cropModeBtn.textContent = 'Enter Crop Mode'; });
+
+ /* ---------- text overlay functions ---------- */
+
+function renderCanvasWithOverlays() {
+  if (!canvas.width) return;
+  
+  // Restore base image first
+  if (baseImageData) {
+    ctx.putImageData(baseImageData, 0, 0);
+  }
+  
+  // Draw all text overlays
+  textOverlays.forEach((t, idx) => {
+    ctx.font = `${t.size}px Arial`; 
+    ctx.textAlign = 'left'; 
+    ctx.textBaseline = 'top'; 
+    ctx.fillStyle = t.color; 
+    ctx.fillText(t.text, t.x, t.y);
+    
+    // Draw selection box if active
+    if (idx === activeTextIndex) {
+      const metrics = ctx.measureText(t.text);
+      const width = metrics.width;
+      const height = t.size * 1.2;
+      
+      ctx.strokeStyle = '#4A9EFF';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([5, 5]);
+      ctx.strokeRect(t.x - 5, t.y - 5, width + 10, height + 10);
+      ctx.setLineDash([]);
+      
+      // Draw resize handle
+      ctx.fillStyle = '#4A9EFF';
+      ctx.fillRect(t.x + width + 5, t.y + height, 10, 10);
+    }
+  });
+}
+
+addTextBtn.addEventListener('click', () => {
+  const text = textInput.value.trim(); 
+  if (!text) return alert('Masukkan teks terlebih dahulu'); 
+  if (!canvas.width) return alert('Belum ada gambar');
+  
+  // Save current canvas state without text overlays
+  if (!baseImageData || textOverlays.length === 0) {
+    baseImageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  }
+  
+  const size = parseInt(textSize.value, 10) || 30; 
+  const color = textColor.value || '#000';
+  const x = Math.round(canvas.width / 2 - (text.length * (size * 0.3))); 
+  const y = Math.round(canvas.height / 2 - (size / 2));
+  
+  textOverlays.push({ text, x, y, size, color }); 
+  activeTextIndex = textOverlays.length - 1;
+  renderCanvasWithOverlays();
+  textInput.value = '';
+});
+
+clearTextBtn.addEventListener('click', ()=> {
+  if (textOverlays.length === 0) return; 
+  
+  if (confirm('Hapus semua text overlay?')) {
+    textOverlays = []; 
+    activeTextIndex = -1;
+    
+    // Restore base image
+    if (baseImageData) {
+      ctx.putImageData(baseImageData, 0, 0);
+    }
+  }
+});
+
+bakeTextBtn.addEventListener('click', () => {
+  if (textOverlays.length === 0) return alert('Tidak ada text overlay');
+  
+  // Bake all text overlays permanently
+  pushHistory();
+  baseImageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  textOverlays = [];
+  activeTextIndex = -1;
+  updateInfo();
+});
+
+deleteTextBtn.addEventListener('click', () => {
+  if (activeTextIndex === -1) return alert('Pilih text yang ingin dihapus');
+  
+  textOverlays.splice(activeTextIndex, 1);
+  activeTextIndex = -1;
+  renderCanvasWithOverlays();
+});
+
+// Add functionality to edit text overlays dynamically
+function updateActiveTextOverlay() {
+  if (activeTextIndex === -1) return;
+
+  const activeText = textOverlays[activeTextIndex];
+  activeText.text = textInput.value.trim() || activeText.text;
+  activeText.size = parseInt(textSize.value, 10) || activeText.size;
+  activeText.color = textColor.value || activeText.color;
+
+  renderCanvasWithOverlays();
+}
+
+// Update text overlay properties when inputs change
+textInput.addEventListener('input', updateActiveTextOverlay);
+textSize.addEventListener('input', updateActiveTextOverlay);
+textColor.addEventListener('input', updateActiveTextOverlay);
+
+// Update canvas mousedown event untuk text selection
+canvas.addEventListener('mousedown', e=>{
+  const rect = canvas.getBoundingClientRect();
+  const sx = (e.clientX - rect.left) * (canvas.width / rect.width);
+  const sy = (e.clientY - rect.top) * (canvas.height / rect.height);
+
+  // Check if clicking on a text overlay
+  const clickedTextIndex = textOverlays.findIndex(t=>{
+    ctx.font = `${t.size}px Arial`;
+    const metrics = ctx.measureText(t.text);
+    const width = metrics.width;
+    const height = t.size * 1.2;
+    return sx >= t.x - 5 && sx <= t.x + width + 5 && sy >= t.y - 5 && sy <= t.y + height + 5;
+  });
+  
+  if(clickedTextIndex !== -1 && !isCropMode && !isDrawMode){
+    activeTextIndex = clickedTextIndex; 
+    isDraggingText = true;
+    const t = textOverlays[activeTextIndex]; 
+    textDragOffset.x = sx - t.x; 
+    textDragOffset.y = sy - t.y;
+    renderCanvasWithOverlays();
+    return;
+  } else if (!isCropMode && !isDrawMode) {
+    // Deselect text if clicking elsewhere
+    if (activeTextIndex !== -1) {
+      activeTextIndex = -1;
+      renderCanvasWithOverlays();
+    }
+  }
+  
+  if(isCropMode){ 
+    dragging = true; 
+    startImg = {x: Math.round(sx), y: Math.round(sy)}; 
+    sel.x = startImg.x; 
+    sel.y = startImg.y; 
+    sel.w = 0; 
+    sel.h = 0; 
+    updateOverlayFromSel(); 
+    updateInputFieldsFromSel(); 
+    return; 
+  }
+  
+  if(isDrawMode){ 
+    isDrawing = true; 
+    const x = Math.round(sx), y = Math.round(sy); 
+    drawingData.push({ color: colorPicker.value, size: parseInt(brushSize.value,10), points: [{x,y}] }); 
+    ctx.strokeStyle = colorPicker.value; 
+    ctx.lineWidth = parseInt(brushSize.value,10); 
+    ctx.lineCap = 'round'; 
+    ctx.lineJoin = 'round'; 
+    ctx.beginPath(); 
+    ctx.moveTo(x,y); 
+    return; 
+  }
+});
+
+canvas.addEventListener('mousemove', e=>{
+  const rect = canvas.getBoundingClientRect();
+  const mx = (e.clientX - rect.left) * (canvas.width / rect.width);
+  const my = (e.clientY - rect.top) * (canvas.height / rect.height);
+
+  if(isDraggingText && activeTextIndex !== -1){
+    const t = textOverlays[activeTextIndex]; 
+    t.x = Math.round(mx - textDragOffset.x); 
+    t.y = Math.round(my - textDragOffset.y); 
+    renderCanvasWithOverlays(); 
+    return;
+  }
+  
+  if(isCropMode && dragging){
+    const x0 = Math.min(startImg.x, Math.round(mx)); 
+    const y0 = Math.min(startImg.y, Math.round(my)); 
+    const w0 = Math.abs(Math.round(mx) - startImg.x); 
+    const h0 = Math.abs(Math.round(my) - startImg.y);
+    sel.x = Math.max(0, x0); 
+    sel.y = Math.max(0, y0); 
+    sel.w = Math.min(canvas.width - sel.x, w0); 
+    sel.h = Math.min(canvas.height - sel.y, h0); 
+    updateOverlayFromSel(); 
+    updateInputFieldsFromSel(); 
+    return;
+  }
+  
+  if(isDrawMode && isDrawing){
+    const x = Math.round(mx), y = Math.round(my); 
+    const currentPath = drawingData[drawingData.length-1]; 
+    currentPath.points.push({x,y}); 
+    ctx.strokeStyle = currentPath.color; 
+    ctx.lineWidth = currentPath.size; 
+    ctx.beginPath(); 
+    const pts = currentPath.points;
+    if(pts.length > 1){ 
+      ctx.moveTo(pts[pts.length-2].x, pts[pts.length-2].y); 
+      ctx.lineTo(pts[pts.length-1].x, pts[pts.length-1].y); 
+      ctx.stroke(); 
+    }
+    return;
+  }
+});
+
+window.addEventListener('mouseup', ()=>{
+  if(isCropMode) dragging = false; 
+  if(isDrawMode) isDrawing = false;
+  if(isDraggingText){ 
+    isDraggingText = false; 
+    // Don't deselect or clear - keep text selected
+  }
+});
+
+// Keyboard shortcuts untuk text overlay
+window.addEventListener('keydown', (e)=>{
+  // Text shortcuts
+  if (activeTextIndex !== -1) {
+    if (e.key === 'Delete' || e.key === 'Backspace') {
+      e.preventDefault();
+      deleteTextBtn.click();
+    } else if (e.key === 'Escape') {
+      activeTextIndex = -1;
+      renderCanvasWithOverlays();
+    }
+  }
+  
+  // Crop shortcuts
+  if(isCropMode && e.key === 'Enter'){ applyCropBtn.click(); }
+  if(isCropMode && e.key === 'Escape'){ cancelCropBtn.click(); }
+  
+  // Undo shortcut
+  if((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey){ 
+    e.preventDefault();
+    undoBtn.click(); 
+  }
+});
+
+  /* ---------- drawing ---------- */
+  drawModeBtn.addEventListener('click', ()=>{ isDrawMode = !isDrawMode; drawModeBtn.textContent = isDrawMode ? 'Drawing' : 'Draw'; canvas.style.cursor = isDrawMode ? 'crosshair' : 'default'; textOverlay.style.display='none'; });
+  clearDrawingBtn.addEventListener('click', ()=> {
+    if (drawingData.length === 0) return; pushHistory(); const lastBeforeDrawing = history.length > 1 ? history[history.length-2] : original;
+    if (lastBeforeDrawing) { const img2 = new Image(); img2.onload = ()=>{ canvas.width = img2.width; canvas.height = img2.height; ctx.drawImage(img2,0,0); }; img2.src = lastBeforeDrawing; } drawingData = []; updateInfo();
+  });
+
+  /* ---------- resize / save / reset ---------- */
+  resizeBtn.addEventListener('click', ()=> {
+    if(!canvas.width) return alert('Belum ada gambar.');
+    const w = parseInt(prompt('Width (px):', canvas.width)); const h = parseInt(prompt('Height (px):', canvas.height));
+    if(!w || !h) return; pushHistory();
+    const tmp = document.createElement('canvas'); tmp.width = w; tmp.height = h; const tctx = tmp.getContext('2d'); tctx.filter = canvas.style.filter || 'none'; tctx.drawImage(canvas, 0, 0, w, h);
+    canvas.width = w; canvas.height = h; ctx.drawImage(tmp,0,0); currentFilter='none'; brightness.value=100; contrast.value=100; saturation.value=100; hue.value=0; updateFilters(); updateInfo();
+  });
+
+  zoomIn.addEventListener('click', ()=> { zoom *= 1.2; canvas.style.transform = `scale(${zoom})`; updateInfo(); });
+  zoomOut.addEventListener('click', ()=> { zoom /= 1.2; canvas.style.transform = `scale(${zoom})`; updateInfo(); });
+  zoomReset.addEventListener('click', ()=> { zoom = 1; canvas.style.transform = 'scale(1)'; updateInfo(); });
+
+  saveBtn.addEventListener('click', ()=> {
+    if(!canvas.width) return alert('Belum ada gambar.');
+    const tmp = document.createElement('canvas'); tmp.width = canvas.width; tmp.height = canvas.height; const tctx = tmp.getContext('2d'); tctx.filter = canvas.style.filter || 'none'; tctx.drawImage(canvas, 0, 0);
+    tmp.toBlob(blob=>{
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'edited.png'; a.click(); URL.revokeObjectURL(a.href);
+    }, 'image/png');
+  });
+
+  resetBtn.addEventListener('click', ()=>{
+    if(!original) return; canvas.width = original.width; canvas.height = original.height; ctx.putImageData(original,0,0); currentFilter='none'; brightness.value=100; contrast.value=100; saturation.value=100; hue.value=0; updateFilters();
+    zoom = 1; canvas.style.transform = 'scale(1)'; history = []; pushHistory(); textOverlays = []; drawingData = []; updateInfo();
+  });
+
+  /* ---------- advanced pixel filters implemented above as functions ---------- */
+  // (the functions are defined below and bound to buttons further down)
+
+  /* ---------- histogram ---------- */
+  function resizeHist(){ histCanvas.width = 320; histCanvas.height = 100; }
+  resizeHist(); window.addEventListener('resize', resizeHist);
+
+  function computeAndDrawHistogram(mode='rgb'){
+    if(!canvas.width){ histCtx.clearRect(0,0,histCanvas.width,histCanvas.height); return; }
+    const tmp = bakeCurrentToTemp(); const tctx = tmp.getContext('2d');
+    try{
+      const id = tctx.getImageData(0,0,tmp.width,tmp.height).data;
+      const bins = 256; const histR = new Uint32Array(bins); const histG = new Uint32Array(bins); const histB = new Uint32Array(bins);
+      for(let i=0;i<id.length;i+=4){ histR[id[i]]++; histG[id[i+1]]++; histB[id[i+2]]++; }
+      histCtx.clearRect(0,0,histCanvas.width,histCanvas.height);
+      const w = histCanvas.width, h = histCanvas.height; const max = Math.max(...histR, ...histG, ...histB, 1);
+      const draw = (data, color) => { histCtx.beginPath(); for(let i=0;i<bins;i++){ const x = Math.round((i/bins)*w); const y = h - Math.round((data[i]/max) * h); if(i===0) histCtx.moveTo(x,y); else histCtx.lineTo(x,y); } histCtx.lineTo(w,h); histCtx.lineTo(0,h); histCtx.closePath(); histCtx.fillStyle = color; histCtx.fill(); };
+      if(mode==='r') draw(histR,'rgba(255,0,0,0.45)');
+      else if(mode==='g') draw(histG,'rgba(0,200,0,0.45)');
+      else if(mode==='b') draw(histB,'rgba(0,120,255,0.45)');
+      else { draw(histB,'rgba(0,120,255,0.35)'); draw(histG,'rgba(0,200,100,0.28)'); draw(histR,'rgba(255,50,50,0.25)'); }
+    }catch(e){ console.warn('Cannot compute histogram', e); }
+  }
+
+  refreshHistBtn.addEventListener('click', ()=>{
+    const mode = histSelect.value; histModeLabel.textContent = mode.toUpperCase(); computeAndDrawHistogram(mode);
+  });
+  histSelect.addEventListener('change', (e)=>{ histModeLabel.textContent = e.target.value.toUpperCase(); computeAndDrawHistogram(e.target.value); });
+
+  /* ---------- history thumbs & undo ---------- */
+  function rebuildHistoryThumbs(){
+    historyThumbs.innerHTML = '';
+    for(let i=0;i<history.length;i++){
+      const id = history[i];
+      try{
+        const tmp = document.createElement('canvas'); tmp.width = 160; tmp.height = 90; tmp.getContext('2d').drawImage((function(){ const im=new Image(); im.src=id; return im; })(),0,0);
+      }catch(e){}
+      const thumb = document.createElement('img'); thumb.src = id; thumb.className = 'thumb'; thumb.title = `Step ${i+1}`; thumb.dataset.index = i;
+      thumb.addEventListener('click', ()=>{
+        const idx = parseInt(thumb.dataset.index,10);
+        if(idx>=0 && idx < history.length){ const idata = history[idx]; const img2=new Image(); img2.onload=()=>{ canvas.width = img2.width; canvas.height = img2.height; ctx.drawImage(img2,0,0); currentFilter='none'; brightness.value=100; contrast.value=100; saturation.value=100; hue.value=0; updateFilters(); rebuildHistoryThumbs(); computeAndDrawHistogram(histSelect.value); }; img2.src = idata; }
+      });
+      historyThumbs.appendChild(thumb);
+    }
+  }
+
+  undoBtn.addEventListener('click', ()=>{
+    if(history.length>1){
+      history.pop();
+      const prev = history[history.length-1];
+      const img2=new Image(); img2.onload=()=>{ canvas.width = img2.width; canvas.height = img2.height; ctx.drawImage(img2,0,0); currentFilter='none'; brightness.value=100; contrast.value=100; saturation.value=100; hue.value=0; updateFilters(); };
+      img2.src = prev; rebuildHistoryThumbs(); computeAndDrawHistogram(histSelect.value);
+    } else alert('Tidak ada langkah sebelumnya.');
+  });
+  clearHistoryBtn.addEventListener('click', ()=>{ if(!confirm('Bersihkan riwayat (tidak bisa dikembalikan)?')) return; history = []; try{ pushHistory(); } catch(e){}; });
+
+  /* ---------- camera preview ---------- */
+  openCamBtn.addEventListener('click', async ()=>{
+    if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return alert('Camera API tidak didukung oleh browser ini.');
+    try{ camStream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 } }); camVideo.srcObject = camStream; camVideo.style.display = 'block'; snapCamBtn.style.display = 'inline-block'; closeCamBtn.style.display = 'inline-block'; openCamBtn.style.display = 'none'; camPreview.style.display='none'; applyCamBtn.style.display='none'; }catch(e){ console.error(e); alert('Gagal membuka kamera: ' + (e.message || e)); }
+  });
+
+  snapCamBtn.addEventListener('click', ()=>{
+    if(!camStream) return;
+    const w = camVideo.videoWidth || 640; const h = camVideo.videoHeight || 480;
+    const tmp = document.createElement('canvas'); tmp.width = w; tmp.height = h; tmp.getContext('2d').drawImage(camVideo,0,0,w,h);
+    camPreview.src = tmp.toDataURL('image/png'); camPreview.style.display='block'; camVideo.style.display='none'; applyCamBtn.style.display='inline-block'; snapCamBtn.style.display='none';
+  });
+
+  applyCamBtn.addEventListener('click', ()=>{
+    if(!camPreview.src) return; const img2=new Image(); img2.onload=()=>{ pushHistory(); canvas.width = img2.width; canvas.height = img2.height; currentFilter='none'; brightness.value=100; contrast.value=100; saturation.value=100; hue.value=0; updateFilters(); ctx.drawImage(img2,0,0); camPreview.style.display='none'; applyCamBtn.style.display='none'; snapCamBtn.style.display='inline-block'; camVideo.style.display='block'; updateInfo(); }; img2.src = camPreview.src;
+  });
+
+  closeCamBtn.addEventListener('click', ()=>{ if(camStream){ camStream.getTracks().forEach(t=>t.stop()); camStream=null; } camVideo.srcObject=null; camVideo.style.display='none'; snapCamBtn.style.display='none'; closeCamBtn.style.display='none'; openCamBtn.style.display='inline-block'; camPreview.style.display='none'; applyCamBtn.style.display='none'; });
+
+  /* ---------- light/dark toggle (small) ---------- */
+  const outer = document.querySelector('.app');
+  document.querySelectorAll('#modeToggle').forEach(btn=>{
+    btn.addEventListener('click', ()=> {
+      document.body.classList.toggle('light-mode');
+    });
+  });
+
+  /* ---------- initial ---------- */
+  updateInfo(); pushHistory(); rebuildHistoryThumbs(); computeAndDrawHistogram(histSelect.value);
+
+  /* ---------- Pixel filters functions (duplicate of earlier but ensured bound) ---------- */
+  // Helper: dapatkan canvas original tanpa filter
+  function getOriginalCanvas(){
+    if(!original) return null;
+    const tmp = document.createElement('canvas');
+    tmp.width = original.width;
+    tmp.height = original.height;
+    const tctx = tmp.getContext('2d');
+    tctx.putImageData(original, 0, 0);
+    return tmp;
+  }
+
+  // applyEmboss, applyEdge, applyDenoise, applyVignette, applyPosterize, applyVintagePixel
+  function applyEmboss(){
+    if(!canvas.width) return;
+    if(!original) return;
+    pushHistory();
+    const tmp = getOriginalCanvas();
+    const tctx = tmp.getContext('2d');
+    const W = tmp.width, H = tmp.height;
+    const id = tctx.getImageData(0, 0, W, H);
+    const data = id.data;
+    const out = tctx.createImageData(W, H);
+    const o = out.data;
+    const kernel = [-2, -1, 0, -1, 1, 1, 0, 1, 2];
+    for(let y=1; y<H-1; y++){
+      for(let x=1; x<W-1; x++){
+        let rr=0, gg=0, bb=0, i=0;
+        for(let ky=-1; ky<=1; ky++){
+          for(let kx=-1; kx<=1; kx++){
+            const idx = ((y+ky)*W+(x+kx))*4;
+            const kv = kernel[i++];
+            rr += data[idx] * kv;
+            gg += data[idx+1] * kv;
+            bb += data[idx+2] * kv;
+          }
+        }
+        const idx = (y*W+x)*4;
+        o[idx] = Math.min(255, Math.max(0, rr+128));
+        o[idx+1] = Math.min(255, Math.max(0, gg+128));
+        o[idx+2] = Math.min(255, Math.max(0, bb+128));
+        o[idx+3] = data[idx+3];
+      }
+    }
+    canvas.width = W; canvas.height = H;
+    ctx.putImageData(out, 0, 0);
+    currentFilter = 'none';
+    brightness.value = 100; contrast.value = 100; saturation.value = 100; hue.value = 0;
+    updateFilters();
+    updateInfo();
+  }
+
+  function applyEdge(){
+    if(!canvas.width) return;
+    if(!original) return;
+    pushHistory();
+    const tmp = getOriginalCanvas();
+    const tctx = tmp.getContext('2d');
+    const W = tmp.width, H = tmp.height;
+    const id = tctx.getImageData(0, 0, W, H);
+    const data = id.data;
+    const out = tctx.createImageData(W, H);
+    const o = out.data;
+    const sobelX = [-1, 0, 1, -2, 0, 2, -1, 0, 1];
+    const sobelY = [-1, -2, -1, 0, 0, 0, 1, 2, 1];
+    for(let y=1; y<H-1; y++){
+      for(let x=1; x<W-1; x++){
+        let pixelX=0, pixelY=0, k=0;
+        for(let ky=-1; ky<=1; ky++){
+          for(let kx=-1; kx<=1; kx++){
+            const idx = ((y+ky)*W+(x+kx))*4;
+            const gray = data[idx]*0.299 + data[idx+1]*0.587 + data[idx+2]*0.114;
+            pixelX += gray * sobelX[k];
+            pixelY += gray * sobelY[k];
+            k++;
+          }
+        }
+        const mag = Math.min(255, Math.sqrt(pixelX*pixelX + pixelY*pixelY));
+        const idx = (y*W+x)*4;
+        o[idx] = o[idx+1] = o[idx+2] = mag;
+        o[idx+3] = 255;
+      }
+    }
+    canvas.width = W; canvas.height = H;
+    ctx.putImageData(out, 0, 0);
+    currentFilter = 'none';
+    brightness.value = 100; contrast.value = 100; saturation.value = 100; hue.value = 0;
+    updateFilters();
+    updateInfo();
+  }
+
+  function applyDenoise(){
+    if(!canvas.width) return;
+    if(!original) return;
+    pushHistory();
+    const tmp = getOriginalCanvas();
+    const tctx = tmp.getContext('2d');
+    const W = tmp.width, H = tmp.height;
+    const id = tctx.getImageData(0, 0, W, H);
+    const d = id.data;
+    const out = tctx.createImageData(W, H);
+    const od = out.data;
+    // Gaussian blur denoise - lebih cepat dari median sort
+    const kernel = [1,2,1, 2,4,2, 1,2,1];
+    const ksum = 16;
+    for(let y=1; y<H-1; y++){
+      for(let x=1; x<W-1; x++){
+        let r=0, g=0, b=0, k=0;
+        for(let ky=-1; ky<=1; ky++){
+          for(let kx=-1; kx<=1; kx++){
+            const idx = ((y+ky)*W+(x+kx))*4;
+            const w = kernel[k++];
+            r += d[idx] * w;
+            g += d[idx+1] * w;
+            b += d[idx+2] * w;
+          }
+        }
+        const idx = (y*W+x)*4;
+        od[idx] = Math.round(r/ksum); od[idx+1] = Math.round(g/ksum); od[idx+2] = Math.round(b/ksum); od[idx+3] = 255;
+      }
+    }
+    canvas.width = W; canvas.height = H;
+    ctx.putImageData(out, 0, 0);
+    currentFilter = 'none';
+    brightness.value = 100; contrast.value = 100; saturation.value = 100; hue.value = 0;
+    updateFilters();
+    updateInfo();
+  }
+
+  function applyVignette(){
+    if(!canvas.width) return;
+    if(!original) return;
+    pushHistory();
+    const tmp = getOriginalCanvas();
+    const tctx = tmp.getContext('2d');
+    const W = tmp.width, H = tmp.height;
+    const id = tctx.getImageData(0, 0, W, H);
+    const d = id.data;
+    const cx = W/2, cy = H/2;
+    const maxDist = Math.sqrt(cx*cx + cy*cy);
+    const maxDist2 = maxDist * maxDist;
+    // Pre-compute distance lookup table untuk beberapa koordinat
+    for(let y=0; y<H; y++){
+      for(let x=0; x<W; x++){
+        const dx = x - cx, dy = y - cy;
+        const dist = Math.sqrt(dx*dx + dy*dy);
+        const factor = Math.max(0, 1 - (dist/maxDist)*1.2);
+        const idx = (y*W+x)*4;
+        d[idx] *= factor; d[idx+1] *= factor; d[idx+2] *= factor;
+      }
+    }
+    canvas.width = W; canvas.height = H;
+    ctx.putImageData(id, 0, 0);
+    currentFilter = 'none';
+    brightness.value = 100; contrast.value = 100; saturation.value = 100; hue.value = 0;
+    updateFilters();
+    updateInfo();
+  }
+
+  function applyPosterize(){
+    if(!canvas.width) return;
+    if(!original) return;
+    pushHistory();
+    const levels = 4;
+    const tmp = getOriginalCanvas();
+    const tctx = tmp.getContext('2d');
+    const id = tctx.getImageData(0, 0, tmp.width, tmp.height);
+    const d = id.data;
+    for(let i=0; i<d.length; i+=4){
+      d[i] = Math.floor(d[i] / (256/levels)) * (256/levels);
+      d[i+1] = Math.floor(d[i+1] / (256/levels)) * (256/levels);
+      d[i+2] = Math.floor(d[i+2] / (256/levels)) * (256/levels);
+    }
+    canvas.width = tmp.width; canvas.height = tmp.height;
+    ctx.putImageData(id, 0, 0);
+    currentFilter = 'none';
+    brightness.value = 100; contrast.value = 100; saturation.value = 100; hue.value = 0;
+    updateFilters();
+    updateInfo();
+  }
+
+  function applyVintagePixel(){
+    if(!canvas.width) return;
+    if(!original) return;
+    pushHistory();
+    const tmp = getOriginalCanvas();
+    const tctx = tmp.getContext('2d');
+    const id = tctx.getImageData(0, 0, tmp.width, tmp.height);
+    const d = id.data;
+    for(let i=0; i<d.length; i+=4){
+      d[i] = Math.min(255, d[i] * 1.1);
+      d[i+1] = Math.min(255, d[i+1] * 1.0);
+      d[i+2] = Math.min(255, d[i+2] * 0.9);
+    }
+    canvas.width = tmp.width; canvas.height = tmp.height;
+    ctx.putImageData(id, 0, 0);
+    currentFilter = 'none';
+    brightness.value = 100; contrast.value = 100; saturation.value = 100; hue.value = 0;
+    updateFilters();
+    updateInfo();
+  }
+
+  function applyPixelate(){
+    if(!canvas.width) return;
+    if(!original) return;
+    pushHistory();
+    const blockSize = 8;
+    const tmp = getOriginalCanvas();
+    const tctx = tmp.getContext('2d');
+    const W = tmp.width, H = tmp.height;
+    const id = tctx.getImageData(0, 0, W, H);
+    const d = id.data;
+    const out = tctx.createImageData(W, H);
+    const od = out.data;
+    for(let y=0; y<H; y+=blockSize){
+      for(let x=0; x<W; x+=blockSize){
+        let r=0, g=0, b=0, count=0;
+        for(let dy=0; dy<blockSize && y+dy<H; dy++){
+          for(let dx=0; dx<blockSize && x+dx<W; dx++){
+            const idx = ((y+dy)*W+(x+dx))*4;
+            r += d[idx]; g += d[idx+1]; b += d[idx+2]; count++;
+          }
+        }
+        r = Math.round(r/count); g = Math.round(g/count); b = Math.round(b/count);
+        for(let dy=0; dy<blockSize && y+dy<H; dy++){
+          for(let dx=0; dx<blockSize && x+dx<W; dx++){
+            const idx = ((y+dy)*W+(x+dx))*4;
+            od[idx] = r; od[idx+1] = g; od[idx+2] = b; od[idx+3] = 255;
+          }
+        }
+      }
+    }
+    canvas.width = W; canvas.height = H;
+    ctx.putImageData(out, 0, 0);
+    currentFilter = 'none';
+    brightness.value = 100; contrast.value = 100; saturation.value = 100; hue.value = 0;
+    updateFilters();
+    updateInfo();
+  }
+
+  // bind pixel buttons
+  vintageBtnPixel.addEventListener('click', applyVintagePixel);
+  embossBtn.addEventListener('click', applyEmboss);
+  edgeBtn.addEventListener('click', applyEdge);
+  denoiseBtn.addEventListener('click', applyDenoise);
+  vignetteBtn.addEventListener('click', applyVignette);
+  posterizeBtn.addEventListener('click', applyPosterize);
+  if(pixelBtn) pixelBtn.addEventListener('click', applyPixelate);
+
+  /* ---------- FFT & IFFT (2D using fft.js) ---------- */
+  function nextPow2(v){ let p=1; while(p<v) p<<=1; return p; }
+  
+  function runFFT(){
+    if(!canvas.width) return;
+    if(!original) return;
+    if(!FFTClass) { FFTClass = SimpleFFT; fftLoaded = true; }
+    pushHistory();
+    try {
+      const W = original.width, H = original.height;
+      const Wp = nextPow2(W), Hp = nextPow2(H);
+      const fftRow = new FFTClass(Wp), fftCol = new FFTClass(Hp);
+      const real = [], imag = [];
+      for(let y=0; y<Hp; y++){ real[y] = new Float64Array(Wp); imag[y] = new Float64Array(Wp); }
+      for(let y=0; y<H; y++){ for(let x=0; x<W; x++){ const idx = (y*W+x)*4; real[y][x] = 0.299*original.data[idx] + 0.587*original.data[idx+1] + 0.114*original.data[idx+2]; imag[y][x] = 0; } }
+      for(let y=0; y<Hp; y++){ const reRow = new Float64Array(Wp), imRow = new Float64Array(Wp); for(let x=0; x<Wp; x++){ reRow[x] = real[y][x] || 0; imRow[x] = imag[y][x] || 0; } fftRow.transform(reRow, imRow); for(let x=0; x<Wp; x++){ real[y][x] = reRow[x]; imag[y][x] = imRow[x]; } }
+      for(let x=0; x<Wp; x++){ const reCol = new Float64Array(Hp), imCol = new Float64Array(Hp); for(let y=0; y<Hp; y++){ reCol[y] = real[y][x] || 0; imCol[y] = imag[y][x] || 0; } fftCol.transform(reCol, imCol); for(let y=0; y<Hp; y++){ real[y][x] = reCol[y]; imag[y][x] = imCol[y]; } }
+      fourierData = { real, imag, Wp, Hp, origW: W, origH: H, timestamp: Date.now() };
+      let maxMag = 0; const mag = new Float64Array(Wp * Hp);
+      for(let y=0; y<Hp; y++){ for(let x=0; x<Wp; x++){ const r = real[y][x], im = imag[y][x], m = Math.log(1 + Math.sqrt(r*r + im*im)); mag[y*Wp+x] = m; if(m > maxMag) maxMag = m; } }
+      const imageOut = ctx.createImageData(Wp, Hp), data = imageOut.data;
+      for(let y=0; y<Hp; y++){ for(let x=0; x<Wp; x++){ const sx = (x + Wp/2) % Wp, sy = (y + Hp/2) % Hp, magVal = mag[sy*Wp+sx], v = Math.floor((magVal / (maxMag||1)) * 255), idx = (y*Wp+x)*4; data[idx] = v; data[idx+1] = v; data[idx+2] = v; data[idx+3] = 255; } }
+      canvas.width = Wp; canvas.height = Hp; ctx.putImageData(imageOut, 0, 0);
+      currentFilter = 'none'; brightness.value = 100; contrast.value = 100; saturation.value = 100; hue.value = 0; updateFilters(); updateInfo();
+    } catch(e) { console.error('FFT Error:', e); }
+  }
+
+  function runIFFT(){
+    if(!fourierData) return;
+    if(!FFTClass) { FFTClass = SimpleFFT; fftLoaded = true; }
+    try {
+      const {real, imag, Wp, Hp, origW, origH} = fourierData;
+      const realCopy = [], imagCopy = [];
+      for(let y=0; y<Hp; y++){ realCopy[y] = new Float64Array(real[y]); imagCopy[y] = new Float64Array(imag[y]); }
+      const fftCol = new FFTClass(Hp), fftRow = new FFTClass(Wp);
+      for(let x=0; x<Wp; x++){ const reCol = new Float64Array(Hp), imCol = new Float64Array(Hp); for(let y=0; y<Hp; y++){ reCol[y] = realCopy[y][x]; imCol[y] = imagCopy[y][x]; } fftCol.inverse(reCol, imCol); for(let y=0; y<Hp; y++){ realCopy[y][x] = reCol[y]; imagCopy[y][x] = imCol[y]; } }
+      for(let y=0; y<Hp; y++){ const reRow = new Float64Array(Wp), imRow = new Float64Array(Wp); for(let x=0; x<Wp; x++){ reRow[x] = realCopy[y][x]; imRow[x] = imagCopy[y][x]; } fftRow.inverse(reRow, imRow); for(let x=0; x<Wp; x++){ realCopy[y][x] = reRow[x]; imagCopy[y][x] = imRow[x]; } }
+      const out = ctx.createImageData(origW, origH), outData = out.data, scale = 1.0 / (Wp * Hp);
+      let minVal = Infinity, maxVal = -Infinity;
+      for(let y=0; y<origH; y++){ for(let x=0; x<origW; x++){ const val = Math.abs(realCopy[y][x]) * scale; minVal = Math.min(minVal, val); maxVal = Math.max(maxVal, val); } }
+      const range = maxVal - minVal || 1;
+      for(let y=0; y<origH; y++){ for(let x=0; x<origW; x++){ const val = Math.abs(realCopy[y][x]) * scale, normalized = ((val - minVal) / range) * 255, v = Math.max(0, Math.min(255, Math.round(normalized))), idx = (y*origW+x)*4; outData[idx] = v; outData[idx+1] = v; outData[idx+2] = v; outData[idx+3] = 255; } }
+      canvas.width = origW; canvas.height = origH; ctx.putImageData(out, 0, 0);
+      currentFilter = 'none'; brightness.value = 100; contrast.value = 100; saturation.value = 100; hue.value = 0; updateFilters(); updateInfo();
+    } catch(e) { console.error('IFFT Error:', e); }
+  }
+  
+  fftBtn.addEventListener('click', runFFT);
+  ifftBtn.addEventListener('click', runIFFT);
+
+  /* expose helper */
+  window._editor = { pushHistory, computeAndDrawHistogram, runFFT, runIFFT };
+  </script>
+</body>
+</html>
